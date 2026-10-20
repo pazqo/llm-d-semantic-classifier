@@ -244,10 +244,18 @@ ranked:             [ { label: "SIMPLE",    score:  0.999 },
 Every declared label is ranked, so a caller can read confidence from the margin
 between the top two rather than trusting a single answer.
 
+The server also implements the **standard gRPC Health Checking Protocol**
+(`grpc.health.v1.Health`) on the same port: `Check("")` reports `SERVING` for
+the whole server and `Check("classify.Classify")` for the classify API — a
+status that only exists after the model is loaded and warmed. Kubernetes
+`grpc:` readiness probes, Envoy's gRPC health checker, and grpcurl work
+against it with no bespoke client code; see `deploy/topology-b-clusterip.yaml`
+for a deployed `grpc` readiness probe.
+
 Verification and benchmarking:
 
 ```bash
-./hack/verify              # fmt, clippy -D warnings, build, unit + local tests
+make verify               # fmt, clippy -D warnings, build, unit + local tests
 ./hack/test-parity         # model-dependent tests against the pinned artifact
 ./hack/spec-check 0.1-mvp   # evidence ledger: every criterion and test ID
 cargo run --release --bin bench-runner   # latency matrix
@@ -256,6 +264,12 @@ cargo run --release --bin bench-runner   # latency matrix
 Deployment manifests live in [`deploy/`](deploy/). The container build
 ([`Containerfile`](Containerfile)) ships **no model**. The classifier arrives as
 a separate OCI artifact.
+
+The server handles SIGTERM and Ctrl-C with graceful shutdown. It stops readiness
+and new inference admission, then drains accepted requests and worker threads.
+`LLM_D_SC_SHUTDOWN_GRACE_SECS` sets the drain limit (default: 25 seconds); keep
+it below the Pod's `terminationGracePeriodSeconds` so Kubernetes leaves time
+for process exit.
 
 ## Architecture
 
@@ -313,7 +327,7 @@ classifiers/         built-in taxonomy definitions (labels and anchors)
 proto/               the gRPC wire contract
 tests/               integration, parity, and benchmark-harness suites
 deploy/              Kubernetes manifests, ModelCar build
-hack/                verify, test-report, test-parity, spec-check, fetch-model,
+hack/                test-report, test-parity, spec-check, fetch-model,
                      deploy-cluster, cluster-evidence, benchmark-report
 docs/                architecture, decisions (ADRs), condensed research,
                      benchmark results and methodology
@@ -385,7 +399,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). In summary:
 
 - commits require a [DCO](https://developercertificate.org/) `Signed-off-by` line
   (`git commit -s`)
-- `./hack/verify` must be green
+- `make verify` must be green
 - behaviour claims need tests; performance claims need comparable p50/p95/p99
   evidence with the measurement conditions recorded
 - existing test assertions are protected. Weakening one requires an explicit
